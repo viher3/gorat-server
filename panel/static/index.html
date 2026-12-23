@@ -97,7 +97,6 @@
 
   /* terminal */
   #terminal { flex:1; overflow-y:auto; padding:12px 20px; font-family:var(--font-mono); font-size:13px; line-height:1.6; }
-  .log-entry { margin-bottom:2px; word-break:break-all; }
   .log-entry.sent     { color:var(--accent); }
   .log-entry.received { color:var(--green); }
   .log-entry.error    { color:var(--red); }
@@ -189,12 +188,74 @@
   .login-box button { width:100%; padding:10px; background:var(--accent); color:#fff; border:none; border-radius:6px; font-size:14px; font-weight:500; cursor:pointer; }
   .login-box .login-error { color:var(--red); font-size:12px; margin-bottom:10px; display:none; }
 
+  /* ── Context menu ───────────────────────────────────────── */
+  .ctx-menu {
+    position:fixed; z-index:200; background:var(--bg-side);
+    border:1px solid var(--border); border-radius:6px;
+    padding:4px 0; min-width:180px; box-shadow:0 8px 24px rgba(0,0,0,.5);
+    display:none;
+  }
+  .ctx-menu.show { display:block; }
+  .ctx-menu-item {
+    padding:7px 14px; font-size:12px; cursor:pointer;
+    display:flex; align-items:center; gap:8px; color:var(--text);
+  }
+  .ctx-menu-item:hover { background:var(--bg-card); color:var(--accent); }
+  .ctx-menu-icon { font-size:13px; width:16px; text-align:center; }
+
+  /* ── JSON viewer modal ────────────────────────────────────── */
+  #json-modal {
+    position:fixed; inset:0; background:rgba(0,0,0,.7);
+    display:none; align-items:center; justify-content:center; z-index:150;
+  }
+  #json-modal.show { display:flex; }
+  .json-modal-box {
+    background:var(--bg-side); border:1px solid var(--border); border-radius:10px;
+    padding:20px; width:600px; max-width:90vw; max-height:80vh; display:flex; flex-direction:column;
+  }
+  .json-modal-header {
+    display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;
+  }
+  .json-modal-header h3 { font-size:14px; color:var(--accent); font-family:var(--font-mono); }
+  .json-modal-close {
+    background:none; border:none; color:var(--text-dim); font-size:18px; cursor:pointer;
+    padding:2px 6px; border-radius:4px;
+  }
+  .json-modal-close:hover { color:var(--text); background:var(--bg-card); }
+  .json-modal-body {
+    flex:1; overflow:auto; background:var(--bg); border:1px solid var(--border);
+    border-radius:6px; padding:14px; font-family:var(--font-mono); font-size:12px;
+    line-height:1.6; white-space:pre-wrap; word-break:break-all; color:var(--text);
+  }
+  .json-key   { color:var(--accent); }
+  .json-str   { color:var(--green); }
+  .json-num   { color:var(--orange); }
+  .json-bool  { color:var(--yellow); }
+  .json-null  { color:var(--text-dim); }
+
+  .log-entry { margin-bottom:2px; word-break:break-all; cursor:context-menu; }
+
   ::-webkit-scrollbar { width:6px; }
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
 </style>
 </head>
 <body>
+
+<div class="ctx-menu" id="ctx-menu">
+  <div class="ctx-menu-item" data-action="copy"><span class="ctx-menu-icon">&#128203;</span> Copy</div>
+  <div class="ctx-menu-item" data-action="view-json"><span class="ctx-menu-icon">&#123;&#125;</span> View formatted</div>
+</div>
+
+<div id="json-modal">
+  <div class="json-modal-box">
+    <div class="json-modal-header">
+      <h3>Formatted JSON</h3>
+      <button class="json-modal-close" id="json-modal-close">&times;</button>
+    </div>
+    <div class="json-modal-body" id="json-modal-body"></div>
+  </div>
+</div>
 
 <div id="cmd-modal">
   <div class="modal-box">
@@ -612,6 +673,90 @@
     if(d<86400000) return Math.floor(d/3600000)+'h ago';
     return Math.floor(d/86400000)+'d ago';
   }
+
+  /* ── Context menu & JSON viewer ──────────────────────────── */
+  const $ctxMenu      = document.getElementById('ctx-menu');
+  const $jsonModal    = document.getElementById('json-modal');
+  const $jsonBody     = document.getElementById('json-modal-body');
+  const $jsonClose    = document.getElementById('json-modal-close');
+  let ctxTarget = null;
+
+  function extractMessageText(el) {
+    const tsEl = el.querySelector('.log-ts');
+    let text = el.textContent;
+    if (tsEl) text = text.replace(tsEl.textContent, '');
+    return text.trim();
+  }
+
+  function extractJsonFromText(text) {
+    const m = text.match(/^[←→✓✗●○]\s*(?:\[[^\]]*\]\s*)?/);
+    const payload = m ? text.slice(m[0].length) : text;
+    try { return JSON.parse(payload); } catch {}
+    const idx = text.indexOf('{');
+    if (idx >= 0) { try { return JSON.parse(text.slice(idx)); } catch {} }
+    const idx2 = text.indexOf('[');
+    if (idx2 >= 0) { try { return JSON.parse(text.slice(idx2)); } catch {} }
+    return null;
+  }
+
+  function syntaxHighlight(json) {
+    const str = JSON.stringify(json, null, 2);
+    return str.replace(/("(\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, match => {
+      let cls = 'json-num';
+      if (/^"/.test(match)) {
+        cls = /:$/.test(match) ? 'json-key' : 'json-str';
+      } else if (/true|false/.test(match)) {
+        cls = 'json-bool';
+      } else if (/null/.test(match)) {
+        cls = 'json-null';
+      }
+      return '<span class="' + cls + '">' + esc(match) + '</span>';
+    });
+  }
+
+  $terminal.addEventListener('contextmenu', e => {
+    const entry = e.target.closest('.log-entry');
+    if (!entry) return;
+    e.preventDefault();
+    ctxTarget = entry;
+    let x = e.clientX, y = e.clientY;
+    $ctxMenu.classList.add('show');
+    const rect = $ctxMenu.getBoundingClientRect();
+    if (x + rect.width > window.innerWidth) x = window.innerWidth - rect.width - 4;
+    if (y + rect.height > window.innerHeight) y = window.innerHeight - rect.height - 4;
+    $ctxMenu.style.left = x + 'px';
+    $ctxMenu.style.top = y + 'px';
+  });
+
+  document.addEventListener('click', () => { $ctxMenu.classList.remove('show'); });
+  document.addEventListener('contextmenu', e => {
+    if (!e.target.closest('.log-entry') && !e.target.closest('.ctx-menu'))
+      $ctxMenu.classList.remove('show');
+  });
+
+  $ctxMenu.addEventListener('click', e => {
+    const item = e.target.closest('.ctx-menu-item');
+    if (!item || !ctxTarget) return;
+    const action = item.dataset.action;
+    const text = extractMessageText(ctxTarget);
+
+    if (action === 'copy') {
+      navigator.clipboard.writeText(text).catch(() => {});
+    } else if (action === 'view-json') {
+      const json = extractJsonFromText(text);
+      if (json) {
+        $jsonBody.innerHTML = syntaxHighlight(json);
+      } else {
+        $jsonBody.textContent = text;
+      }
+      $jsonModal.classList.add('show');
+    }
+    $ctxMenu.classList.remove('show');
+  });
+
+  $jsonClose.addEventListener('click', () => $jsonModal.classList.remove('show'));
+  $jsonModal.addEventListener('click', e => { if (e.target === $jsonModal) $jsonModal.classList.remove('show'); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $jsonModal.classList.contains('show')) $jsonModal.classList.remove('show'); });
 
   /* ── Boot ───────────────────────────────────────────────── */
   (async()=>{
