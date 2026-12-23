@@ -11,8 +11,10 @@ import (
 )
 
 type Envelope struct {
-	Action  string          `json:"action"`
-	Payload json.RawMessage `json:"payload"`
+	Action    string          `json:"action"`
+	ClientID  string          `json:"client_id,omitempty"`
+	RequestID string          `json:"request_id,omitempty"`
+	Payload   json.RawMessage `json:"payload"`
 }
 
 // Decoder turns a raw JSON payload into the concrete Command for one message action.

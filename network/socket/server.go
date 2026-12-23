@@ -10,66 +10,169 @@ import (
 	"net"
 	"strings"
 
+	"github.com/viher3/gorat-server/network"
+	clientmodel "github.com/viher3/gorat-server/network/model"
 	"github.com/viher3/gorat-server/shared/commandbus"
 	"github.com/viher3/gorat-server/shared/message"
 )
 
-func StartServer(address string, log *slog.Logger, bus *commandbus.Bus, router *message.Router) error {
+// StartServer listens for TCP connections from agents.
+// It stops accepting when ctx is cancelled and closes every active connection.
+func StartServer(ctx context.Context, address string, log *slog.Logger, bus *commandbus.Bus, router *message.Router, clients *network.Clients, notifier network.Notifier) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
 
+	// Close the listener on shutdown so Accept returns immediately.
+	go func() {
+		<-ctx.Done()
+		listener.Close()
+	}()
+
 	log.Info("socket server listening", "address", address)
 
-	// init clients manager
-	//clients := connectedClients.NewClients()
-	//log.Info("clients manager initialized", "count", clients.Count())
-
-	// accept connections in a loop
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
-			log.Error("failed to accept connection", "error", err)
+			if ctx.Err() != nil {
+				log.Info("socket server shutting down")
+				// Close every still-registered client.
+				for id, c := range clients.GetAllClients() {
+					c.Close()
+					clients.RemoveClient(id)
+				}
+				return nil
+			}
+			log.Error("accept error", "error", err)
 			continue
 		}
-		go handleConnection(conn, log, bus, router)
+		go handleConnection(ctx, conn, log, bus, router, clients, notifier)
 	}
 }
 
-func handleConnection(conn net.Conn, log *slog.Logger, bus *commandbus.Bus, router *message.Router) {
+func handleConnection(ctx context.Context, conn net.Conn, log *slog.Logger, bus *commandbus.Bus, router *message.Router, clients *network.Clients, notifier network.Notifier) {
 	defer conn.Close()
 
 	connLog := log.With("remote_addr", conn.RemoteAddr().String())
-	connLog.Info("client connected")
-	defer connLog.Info("client disconnected")
+	connLog.Info("TCP connection accepted")
+
+	// Close the TCP connection when the server shuts down so the read
+	// loop unblocks.
+	connDone := make(chan struct{})
+	defer close(connDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-connDone:
+		}
+	}()
+
+	var clientID string
+	var client *clientmodel.Client
+
+	defer func() {
+		if client != nil {
+			client.Close()
+			clients.RemoveClient(clientID)
+			if notifier != nil {
+				notifier.ClientDisconnected(clientID)
+			}
+			connLog.Info("client disconnected", "client_id", clientID)
+		} else {
+			connLog.Info("unidentified connection closed")
+		}
+	}()
 
 	reader := bufio.NewReader(conn)
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
+			if ctx.Err() != nil {
+				return // graceful shutdown
+			}
 			if !errors.Is(err, io.EOF) {
-				connLog.Error("failed to read message", "error", err)
+				connLog.Error("read error", "error", err)
 			}
 			return
 		}
-		parsedMessage := strings.TrimSuffix(line, "\n")
+		raw := strings.TrimSuffix(line, "\n")
+		if raw == "" {
+			continue
+		}
+
+		// Parse envelope.
 		var envelope message.Envelope
-		if err := json.Unmarshal([]byte(parsedMessage), &envelope); err != nil {
-			connLog.Error("failed to parse message JSON", "error", err)
+		if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+			connLog.Error("invalid JSON", "error", err)
 			continue
 		}
 
-		cmd, err := router.Decode([]byte(parsedMessage))
+		// Extract client_id: envelope-level first, then payload (backward compat).
+		cid := envelope.ClientID
+		if cid == "" {
+			var p struct {
+				ClientID string `json:"client_id"`
+			}
+			_ = json.Unmarshal(envelope.Payload, &p)
+			cid = p.ClientID
+		}
 
+		// Register or re-register the client on the first identified message.
+		if client == nil && cid != "" {
+			clientID = cid
+
+			if old, exists := clients.GetClient(clientID); exists {
+				old.Close()
+				clients.RemoveClient(clientID)
+			}
+
+			client = clientmodel.NewClient(clientID, clientID, conn.RemoteAddr().String(), "")
+			clients.AddClient(clientID, client)
+			go writeLoop(conn, client, connLog)
+
+			connLog = connLog.With("client_id", clientID)
+			connLog.Info("client registered")
+
+			if notifier != nil {
+				notifier.ClientConnected(clientID, client)
+			}
+		}
+
+		if client != nil {
+			client.Connected()
+		}
+
+		// Forward raw message to the web panel.
+		if notifier != nil && clientID != "" {
+			notifier.ClientMessage(clientID, []byte(raw))
+		}
+
+		// Dispatch through the command bus.
+		cmd, err := router.Decode([]byte(raw))
 		if err != nil {
-			connLog.Error("failed to decode message", "error", err)
+			connLog.Error("decode error", "error", err)
 			continue
 		}
+		if _, err := bus.Dispatch(ctx, cmd); err != nil {
+			connLog.Error("dispatch error", "error", err)
+		}
+	}
+}
 
-		if _, err := bus.Dispatch(context.Background(), cmd); err != nil {
-			connLog.Error("failed to dispatch command", "error", err)
+// writeLoop drains the client's outbound channel into the TCP connection.
+func writeLoop(conn net.Conn, client *clientmodel.Client, log *slog.Logger) {
+	for {
+		select {
+		case msg := <-client.Outbound():
+			if _, err := conn.Write(append(msg, '\n')); err != nil {
+				log.Error("write error", "error", err)
+				return
+			}
+		case <-client.Done():
+			return
 		}
 	}
 }

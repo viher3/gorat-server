@@ -1,39 +1,115 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/viher3/gorat-server/config"
 	"github.com/viher3/gorat-server/features/ping"
 	"github.com/viher3/gorat-server/network"
+	clientmodel "github.com/viher3/gorat-server/network/model"
 	"github.com/viher3/gorat-server/network/socket"
+	"github.com/viher3/gorat-server/panel"
 	"github.com/viher3/gorat-server/shared/commandbus"
 	"github.com/viher3/gorat-server/shared/logger"
 	"github.com/viher3/gorat-server/shared/message"
+	"github.com/viher3/gorat-server/storage"
 )
 
 func main() {
 	appLog := logger.New("app")
 	netLog := logger.New("network")
+	panelLog := logger.New("panel")
 
 	cfg := config.NewConfig()
-	appLog.Info("starting gorat-server", "version", config.AppVersion, "address", cfg.GetFullServerAddress(), "mode", cfg.ServerMode)
+	appLog.Info("starting gorat-server",
+		"version", config.AppVersion,
+		"address", cfg.GetFullServerAddress(),
+		"mode", cfg.ServerMode,
+		"panel", ":"+cfg.PanelPort,
+		"auth", cfg.PanelToken != "",
+		"db", cfg.DBPath,
+	)
 
+	// Graceful shutdown on SIGINT / SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// ── Persistence ──────────────────────────────────────────
+	var store storage.Store
+	if cfg.DBPath != "" {
+		var err error
+		store, err = storage.NewSQLiteStore(cfg.DBPath)
+		if err != nil {
+			appLog.Error("failed to open database", "error", err)
+			os.Exit(1)
+		}
+		defer store.Close()
+		appLog.Info("database opened", "path", cfg.DBPath)
+	}
+
+	// ── Core wiring ──────────────────────────────────────────
 	bus := commandbus.New()
 	router := message.NewRouter()
 	clients := network.NewClients()
 
 	ping.Register(bus, router, clients)
 
-	var err error
-	switch cfg.ServerMode {
-	case "socket":
-		err = socket.StartServer(cfg.GetFullServerAddress(), netLog, bus, router)
-	default:
-		appLog.Error("unknown server mode", "mode", cfg.ServerMode)
-		os.Exit(1)
+	// Restore previously-known clients from the DB (shown as offline
+	// until they reconnect).
+	if store != nil {
+		known, err := store.ListKnownClients()
+		if err != nil {
+			appLog.Error("failed to load known clients", "error", err)
+		} else {
+			for _, rec := range known {
+				c := clientmodel.NewClient(rec.ID, rec.Name, rec.PublicIP, rec.PrivateIP)
+				c.Hostname = rec.Hostname
+				c.OS = rec.OS
+				c.LastSeen = rec.LastSeen
+				c.IsConnected = false
+				clients.AddClient(rec.ID, c)
+			}
+			appLog.Info("loaded known clients from DB", "count", len(known))
+		}
 	}
 
-	appLog.Error("server stopped", "mode", cfg.ServerMode, "error", err)
-	os.Exit(1)
+	// ── Panel hub ────────────────────────────────────────────
+	hub := panel.NewHub(clients, panelLog, store)
+	hub.StartHeartbeat(ctx, 30*time.Second)
+
+	var wg sync.WaitGroup
+
+	// TCP socket server (agents connect here).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		switch cfg.ServerMode {
+		case "socket":
+			if err := socket.StartServer(ctx, cfg.GetFullServerAddress(), netLog, bus, router, clients, hub); err != nil {
+				appLog.Error("socket server error", "error", err)
+				stop()
+			}
+		default:
+			appLog.Error("unknown server mode", "mode", cfg.ServerMode)
+			stop()
+		}
+	}()
+
+	// HTTP panel server (browsers connect here).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := panel.StartServer(ctx, ":"+cfg.PanelPort, panelLog, clients, hub, cfg.PanelToken, store); err != nil {
+			appLog.Error("panel server error", "error", err)
+			stop()
+		}
+	}()
+
+	wg.Wait()
+	appLog.Info("all servers stopped — bye")
 }
