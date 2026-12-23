@@ -125,6 +125,52 @@
   .input-bar button:hover { opacity:.9; }
   .input-bar button:disabled { opacity:.4; cursor:default; }
 
+  /* ── Command toolbar ──────────────────────────────────────── */
+  .cmd-toolbar {
+    padding:10px 20px; border-bottom:1px solid var(--border);
+    display:flex; flex-wrap:wrap; gap:6px; flex-shrink:0;
+    background:var(--bg-side);
+  }
+  .cmd-btn {
+    padding:5px 12px; font-size:12px; font-family:var(--font-mono);
+    background:var(--bg-card); color:var(--text); border:1px solid var(--border);
+    border-radius:4px; cursor:pointer; transition:all .15s;
+    display:flex; align-items:center; gap:5px;
+  }
+  .cmd-btn:hover { border-color:var(--accent); color:var(--accent); }
+  .cmd-btn .cmd-icon { font-size:13px; }
+
+  /* ── Command modal ─────────────────────────────────────────── */
+  #cmd-modal {
+    position:fixed; inset:0; background:rgba(0,0,0,.7);
+    display:none; align-items:center; justify-content:center; z-index:90;
+  }
+  #cmd-modal.show { display:flex; }
+  .modal-box {
+    background:var(--bg-side); border:1px solid var(--border); border-radius:10px;
+    padding:24px; width:420px;
+  }
+  .modal-box h3 { font-size:14px; margin-bottom:4px; color:var(--accent); font-family:var(--font-mono); }
+  .modal-box p  { font-size:12px; color:var(--text-dim); margin-bottom:16px; }
+  .modal-fields { display:flex; flex-direction:column; gap:10px; margin-bottom:16px; }
+  .modal-fields label { font-size:11px; color:var(--text-dim); font-family:var(--font-mono); }
+  .modal-fields input, .modal-fields textarea {
+    width:100%; padding:8px 12px; background:var(--input-bg);
+    border:1px solid var(--border); border-radius:6px;
+    color:var(--text); font-family:var(--font-mono); font-size:13px; outline:none;
+    resize:vertical;
+  }
+  .modal-fields input:focus, .modal-fields textarea:focus { border-color:var(--accent); }
+  .modal-actions { display:flex; gap:8px; justify-content:flex-end; }
+  .modal-actions button {
+    padding:7px 18px; border-radius:6px; font-size:13px; font-weight:500;
+    cursor:pointer; border:none;
+  }
+  .modal-cancel { background:var(--bg-card); color:var(--text); border:1px solid var(--border) !important; }
+  .modal-cancel:hover { border-color:var(--text-dim) !important; }
+  .modal-submit { background:var(--accent); color:#fff; }
+  .modal-submit:hover { opacity:.9; }
+
   /* ── Login overlay ───────────────────────────────────────── */
   #login-overlay {
     position:fixed; inset:0; background:rgba(0,0,0,.8);
@@ -149,6 +195,18 @@
 </style>
 </head>
 <body>
+
+<div id="cmd-modal">
+  <div class="modal-box">
+    <h3 id="modal-title"></h3>
+    <p id="modal-desc"></p>
+    <div class="modal-fields" id="modal-fields"></div>
+    <div class="modal-actions">
+      <button class="modal-cancel" id="modal-cancel">Cancel</button>
+      <button class="modal-submit" id="modal-submit">Send</button>
+    </div>
+  </div>
+</div>
 
 <div id="login-overlay">
   <div class="login-box">
@@ -184,6 +242,18 @@
           <span class="detail-tag" id="detail-host"></span>
           <span class="detail-tag" id="detail-seen"></span>
         </div>
+      </div>
+      <div class="cmd-toolbar" id="cmd-toolbar">
+        <button class="cmd-btn" data-cmd="ping"      title="Check if the client is alive"><span class="cmd-icon">&#9889;</span> ping</button>
+        <button class="cmd-btn" data-cmd="sysinfo"   title="Get full system information"><span class="cmd-icon">&#9881;</span> sysinfo</button>
+        <button class="cmd-btn" data-cmd="shell"     title="Execute a shell command"><span class="cmd-icon">&#9002;</span> shell</button>
+        <button class="cmd-btn" data-cmd="cd"        title="Change working directory"><span class="cmd-icon">&#128193;</span> cd</button>
+        <button class="cmd-btn" data-cmd="ls"        title="List directory contents"><span class="cmd-icon">&#128196;</span> ls</button>
+        <button class="cmd-btn" data-cmd="download"  title="Download file from client"><span class="cmd-icon">&#11015;</span> download</button>
+        <button class="cmd-btn" data-cmd="upload"    title="Upload file to client"><span class="cmd-icon">&#11014;</span> upload</button>
+        <button class="cmd-btn" data-cmd="processes" title="List running processes"><span class="cmd-icon">&#9654;</span> processes</button>
+        <button class="cmd-btn" data-cmd="env"       title="Get environment variables"><span class="cmd-icon">&#128218;</span> env</button>
+        <button class="cmd-btn" data-cmd="whoami"    title="Get current user info"><span class="cmd-icon">&#128100;</span> whoami</button>
       </div>
       <div id="terminal"></div>
       <div class="input-bar">
@@ -430,6 +500,108 @@
     if(e.key==='ArrowUp'){   e.preventDefault(); if(pos>0) pos--; cmdHistoryPos[selectedClientID]=pos; $cmdInput.value=h[pos]||''; }
     if(e.key==='ArrowDown'){ e.preventDefault(); if(pos<h.length) pos++; cmdHistoryPos[selectedClientID]=pos; $cmdInput.value=pos<h.length?h[pos]:''; }
   });
+
+  /* ── Command toolbar ────────────────────────────────────── */
+  const $cmdToolbar  = document.getElementById('cmd-toolbar');
+  const $cmdModal    = document.getElementById('cmd-modal');
+  const $modalTitle  = document.getElementById('modal-title');
+  const $modalDesc   = document.getElementById('modal-desc');
+  const $modalFields = document.getElementById('modal-fields');
+  const $modalCancel = document.getElementById('modal-cancel');
+  const $modalSubmit = document.getElementById('modal-submit');
+
+  const CMD_DEFS = {
+    ping:      { payload: null, desc: 'Check if the client is alive' },
+    sysinfo:   { payload: null, desc: 'Get full system information' },
+    shell:     { payload: [{key:'command', label:'Command', placeholder:'ls -la', type:'text'}], desc:'Execute a shell command on the client' },
+    cd:        { payload: [{key:'path', label:'Path', placeholder:'/tmp', type:'text'}], desc:'Change the client working directory' },
+    ls:        { payload: [{key:'path', label:'Path (optional, default: .)', placeholder:'/home', type:'text', optional:true}], desc:'List directory contents' },
+    download:  { payload: [{key:'path', label:'Remote file path', placeholder:'/etc/hostname', type:'text'}], desc:'Download a file from the client' },
+    upload:    { payload: [{key:'path', label:'Remote file path', placeholder:'/tmp/test.txt', type:'text'},{key:'content', label:'Content (base64)', placeholder:'SGVsbG8gV29ybGQ=', type:'textarea'}], desc:'Upload a file to the client (content in base64)' },
+    processes: { payload: null, desc: 'List running processes' },
+    env:       { payload: null, desc: 'Get all environment variables' },
+    whoami:    { payload: null, desc: 'Get current user information' },
+  };
+
+  let pendingCmd = null;
+
+  $cmdToolbar.addEventListener('click', e => {
+    const btn = e.target.closest('.cmd-btn');
+    if (!btn || !selectedClientID) return;
+    const cmd = btn.dataset.cmd;
+    const def = CMD_DEFS[cmd];
+    if (!def) return;
+
+    if (!def.payload) {
+      dispatchCommand(cmd, {});
+    } else {
+      openModal(cmd, def);
+    }
+  });
+
+  function openModal(cmd, def) {
+    pendingCmd = cmd;
+    $modalTitle.textContent = cmd;
+    $modalDesc.textContent = def.desc;
+    $modalFields.innerHTML = def.payload.map(f => {
+      const req = f.optional ? '' : ' *';
+      if (f.type === 'textarea') {
+        return '<div><label>'+esc(f.label)+req+'</label>'+
+          '<textarea data-key="'+esc(f.key)+'" placeholder="'+esc(f.placeholder)+'" rows="3"></textarea></div>';
+      }
+      return '<div><label>'+esc(f.label)+req+'</label>'+
+        '<input data-key="'+esc(f.key)+'" type="text" placeholder="'+esc(f.placeholder)+'" /></div>';
+    }).join('');
+    $cmdModal.classList.add('show');
+    const first = $modalFields.querySelector('input,textarea');
+    if (first) first.focus();
+  }
+
+  function closeModal() {
+    $cmdModal.classList.remove('show');
+    pendingCmd = null;
+  }
+
+  $modalCancel.addEventListener('click', closeModal);
+  $cmdModal.addEventListener('click', e => { if(e.target===$cmdModal) closeModal(); });
+  document.addEventListener('keydown', e => { if(e.key==='Escape' && $cmdModal.classList.contains('show')) closeModal(); });
+
+  $modalSubmit.addEventListener('click', () => {
+    if (!pendingCmd) return;
+    const def = CMD_DEFS[pendingCmd];
+    const payload = {};
+    let valid = true;
+    $modalFields.querySelectorAll('[data-key]').forEach(el => {
+      const key = el.dataset.key;
+      const val = el.value.trim();
+      const field = def.payload.find(f => f.key===key);
+      if (!val && field && !field.optional) { el.style.borderColor='var(--red)'; valid=false; }
+      else { el.style.borderColor=''; }
+      if (val) payload[key] = val;
+    });
+    if (!valid) return;
+    dispatchCommand(pendingCmd, payload);
+    closeModal();
+  });
+
+  $modalFields && document.addEventListener('keydown', e => {
+    if (e.key==='Enter' && !e.shiftKey && $cmdModal.classList.contains('show')) {
+      const active = document.activeElement;
+      if (active && active.tagName === 'TEXTAREA') return;
+      $modalSubmit.click();
+    }
+  });
+
+  function dispatchCommand(action, payload) {
+    if (!selectedClientID || !ws || ws.readyState!==WebSocket.OPEN) return;
+    const command = {action, payload};
+    const raw = JSON.stringify(command);
+
+    addLive(selectedClientID,'sent','→ '+raw);
+    renderTerminal();
+
+    ws.send(JSON.stringify({action:'send_command', client_id:selectedClientID, command}));
+  }
 
   /* ── Helpers ────────────────────────────────────────────── */
   function esc(s){ const d=document.createElement('div'); d.textContent=String(s); return d.innerHTML; }
