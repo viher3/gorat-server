@@ -12,6 +12,10 @@ type Config struct {
 	PanelPort  string
 	PanelToken string // empty = no auth
 	DBPath     string // empty = no persistence
+	TLSCert      string // empty = plain TCP/HTTP
+	TLSKey       string
+	PanelTLSCert string // empty = plain HTTP for panel
+	PanelTLSKey  string
 	Version    string
 }
 
@@ -24,6 +28,10 @@ func NewConfig() *Config {
 	panelPort := flag.String("panel-port", "8080", "Port for the web panel")
 	panelToken := flag.String("panel-token", "", "Bearer token for panel auth (empty = no auth)")
 	dbPath := flag.String("db", "gorat.db", "Path to SQLite database (empty = no persistence)")
+	tlsCert := flag.String("tls-cert", "", "Path to TLS certificate for agent socket (empty = no TLS)")
+	tlsKey := flag.String("tls-key", "", "Path to TLS private key for agent socket (empty = no TLS)")
+	panelTLSCert := flag.String("panel-tls-cert", "", "Path to TLS certificate for web panel (empty = plain HTTP)")
+	panelTLSKey := flag.String("panel-tls-key", "", "Path to TLS private key for web panel (empty = plain HTTP)")
 
 	flag.Parse()
 
@@ -35,6 +43,10 @@ func NewConfig() *Config {
 		PanelPort:  *panelPort,
 		PanelToken: *panelToken,
 		DBPath:     *dbPath,
+		TLSCert:      *tlsCert,
+		TLSKey:       *tlsKey,
+		PanelTLSCert: *panelTLSCert,
+		PanelTLSKey:  *panelTLSKey,
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"os"
 	"os/signal"
 	"sync"
@@ -33,7 +34,20 @@ func main() {
 		"panel", ":"+cfg.PanelPort,
 		"auth", cfg.PanelToken != "",
 		"db", cfg.DBPath,
+		"tls", cfg.TLSCert != "",
 	)
+
+	// ── TLS ──────────────────────────────────────────────────
+	var tlsCfg *tls.Config
+	if cfg.TLSCert != "" && cfg.TLSKey != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			appLog.Error("failed to load TLS certificate", "error", err)
+			os.Exit(1)
+		}
+		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}}
+		appLog.Info("TLS enabled", "cert", cfg.TLSCert)
+	}
 
 	// Graceful shutdown on SIGINT / SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -90,7 +104,7 @@ func main() {
 		defer wg.Done()
 		switch cfg.ServerMode {
 		case "socket":
-			if err := socket.StartServer(ctx, cfg.GetFullServerAddress(), netLog, bus, router, clients, hub); err != nil {
+			if err := socket.StartServer(ctx, cfg.GetFullServerAddress(), netLog, bus, router, clients, hub, tlsCfg); err != nil {
 				appLog.Error("socket server error", "error", err)
 				stop()
 			}
@@ -104,7 +118,7 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if err := panel.StartServer(ctx, ":"+cfg.PanelPort, panelLog, clients, hub, cfg.PanelToken, store); err != nil {
+		if err := panel.StartServer(ctx, ":"+cfg.PanelPort, panelLog, clients, hub, cfg.PanelToken, store, cfg.PanelTLSCert, cfg.PanelTLSKey); err != nil {
 			appLog.Error("panel server error", "error", err)
 			stop()
 		}

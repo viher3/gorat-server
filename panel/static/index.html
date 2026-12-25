@@ -238,6 +238,72 @@
   ::-webkit-scrollbar { width:6px; }
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
+
+  /* ── Response widgets ──────────────────────────────────── */
+  .resp-widget {
+    background:var(--bg-card); border:1px solid var(--border);
+    border-radius:8px; margin:6px 0; overflow:hidden;
+  }
+  .resp-header {
+    padding:8px 12px; font-size:11px; font-weight:600;
+    text-transform:uppercase; letter-spacing:.5px; color:var(--accent);
+    border-bottom:1px solid var(--border); background:rgba(88,166,255,.05);
+    display:flex; align-items:center; gap:8px;
+  }
+  .resp-count {
+    font-weight:400; color:var(--text-dim); text-transform:none;
+    letter-spacing:0; font-size:11px;
+  }
+  .resp-grid {
+    display:grid; grid-template-columns:repeat(auto-fill, minmax(200px,1fr));
+    gap:1px; background:var(--border);
+  }
+  .resp-field {
+    display:flex; flex-direction:column; gap:2px;
+    padding:10px 12px; background:var(--bg-card);
+  }
+  .resp-label {
+    font-size:10px; text-transform:uppercase;
+    letter-spacing:.5px; color:var(--text-dim);
+  }
+  .resp-value {
+    font-size:13px; font-family:var(--font-mono);
+    color:var(--text); word-break:break-all;
+  }
+  .resp-table-wrap { max-height:320px; overflow:auto; }
+  .resp-table {
+    width:100%; border-collapse:collapse;
+    font-size:12px; font-family:var(--font-mono);
+  }
+  .resp-table thead {
+    position:sticky; top:0; background:var(--bg-side); z-index:1;
+  }
+  .resp-table th {
+    padding:6px 12px; text-align:left; font-size:10px;
+    text-transform:uppercase; letter-spacing:.5px;
+    color:var(--text-dim); border-bottom:1px solid var(--border);
+  }
+  .resp-table td {
+    padding:5px 12px; border-bottom:1px solid rgba(48,54,61,.5); color:var(--text);
+  }
+  .resp-table tbody tr:hover { background:rgba(88,166,255,.05); }
+  .resp-key { color:var(--accent); }
+  .resp-dir td:first-child { color:var(--yellow); font-weight:500; }
+  .resp-pre {
+    margin:0; padding:12px; font-family:var(--font-mono);
+    font-size:12px; line-height:1.5; white-space:pre-wrap;
+    word-break:break-all; color:var(--text);
+    max-height:400px; overflow:auto;
+  }
+  .resp-pre.resp-error { color:var(--red); border-top:1px solid var(--border); }
+  .resp-badge {
+    display:inline-block; padding:2px 10px;
+    background:rgba(63,185,80,.15); color:var(--green);
+    border-radius:10px; font-size:12px; font-family:var(--font-mono);
+  }
+  .resp-empty {
+    padding:12px; color:var(--text-dim); font-style:italic; font-size:12px;
+  }
 </style>
 </head>
 <body>
@@ -428,7 +494,9 @@
       case 'client_message': {
         const rid = msg.request_id||'';
         const lbl = rid ? '← ['+rid.slice(0,8)+'] ' : '← ';
-        addLive(msg.client_id,'received', lbl+JSON.stringify(msg.data), rid);
+        const rawText = lbl+JSON.stringify(msg.data);
+        const visual = renderResponse(msg.data);
+        addLive(msg.client_id,'received', rawText, rid, visual||'');
         if(selectedClientID===msg.client_id) renderTerminal();
         break;
       }
@@ -445,9 +513,9 @@
   }
 
   /* ── Live log (in-memory, current session) ──────────────── */
-  function addLive(cid, type, text, rid) {
+  function addLive(cid, type, text, rid, html) {
     if(!liveLogs[cid]) liveLogs[cid]=[];
-    liveLogs[cid].push({type,text,ts:new Date(),rid:rid||''});
+    liveLogs[cid].push({type,text,ts:new Date(),rid:rid||'',html:html||''});
     if(liveLogs[cid].length>1000) liveLogs[cid].shift();
   }
 
@@ -515,6 +583,15 @@
         const ts  = new Date(e.created_at*1000).toLocaleTimeString();
         const dir = e.direction==='sent' ? '→ ' : '← ';
         const cls = e.direction==='sent' ? 'sent' : 'received';
+        if (e.direction === 'received') {
+          try {
+            const data = JSON.parse(e.payload);
+            const visual = renderResponse(data);
+            if (visual) {
+              return '<div class="log-entry '+cls+' history" data-raw="'+escAttr(dir+e.payload)+'"><span class="log-ts">'+ts+'</span>'+visual+'</div>';
+            }
+          } catch {}
+        }
         return '<div class="log-entry '+cls+' history"><span class="log-ts">'+ts+'</span>'+esc(dir+e.payload)+'</div>';
       }).join('');
       html += '<div class="log-sep">── live session ──</div>';
@@ -524,6 +601,9 @@
     const live = liveLogs[selectedClientID] || [];
     html += live.map(e => {
       const ts = e.ts.toLocaleTimeString();
+      if (e.html) {
+        return '<div class="log-entry '+e.type+'" data-raw="'+escAttr(e.text)+'"><span class="log-ts">'+ts+'</span>'+e.html+'</div>';
+      }
       return '<div class="log-entry '+e.type+'"><span class="log-ts">'+ts+'</span>'+esc(e.text)+'</div>';
     }).join('');
 
@@ -666,12 +746,95 @@
 
   /* ── Helpers ────────────────────────────────────────────── */
   function esc(s){ const d=document.createElement('div'); d.textContent=String(s); return d.innerHTML; }
+  function escAttr(s){ return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function timeAgo(ms){
     const d=Date.now()-ms;
     if(d<60000) return 'just now';
     if(d<3600000) return Math.floor(d/60000)+'m ago';
     if(d<86400000) return Math.floor(d/3600000)+'h ago';
     return Math.floor(d/86400000)+'d ago';
+  }
+  function humanSize(b){
+    if(b===0) return '0 B';
+    const u=['B','KB','MB','GB','TB'];
+    const i=Math.floor(Math.log(b)/Math.log(1024));
+    return (b/Math.pow(1024,i)).toFixed(i?1:0)+' '+u[i];
+  }
+
+  /* ── Response renderers ──────────────────────────────── */
+  function renderResponse(data) {
+    if(!data || typeof data!=='object') return null;
+    const action = data.action||'';
+    const payload = data.payload;
+    if(payload && typeof payload==='object' && !Array.isArray(payload) && payload.error && Object.keys(payload).length<=2) {
+      return '<div class="resp-widget"><div class="resp-header">'+esc(action)+'</div><pre class="resp-pre resp-error">'+esc(payload.error)+'</pre></div>';
+    }
+    switch(action){
+      case 'sysinfo':   return renderKV(payload,'&#9881; sysinfo',{os:'OS',arch:'Arch',hostname:'Host',user:'User',uptime:'Uptime',kernel:'Kernel',cpu:'CPU',memory:'Memory',privateIp:'Private IP',publicIp:'Public IP'});
+      case 'whoami':     return renderKV(payload,'&#128100; whoami',{username:'User',uid:'UID',gid:'GID',home_dir:'Home',hostname:'Host',os:'OS',arch:'Arch',cwd:'CWD'});
+      case 'processes':  return renderProcesses(payload);
+      case 'ls':         return renderLs(payload);
+      case 'env':        return renderEnv(payload);
+      case 'shell':      return renderShell(payload);
+      case 'pong':       return '<span class="resp-badge">&#10003; pong &mdash; alive</span>';
+      case 'ping':       return '<span class="resp-badge">&#9889; ping</span>';
+      default:           return null;
+    }
+  }
+
+  function renderKV(payload, title, labels) {
+    if(!payload||typeof payload!=='object') return null;
+    let h='<div class="resp-widget"><div class="resp-header">'+title+'</div><div class="resp-grid">';
+    const keys = labels ? Object.keys(labels) : Object.keys(payload);
+    for(const k of keys){
+      const v=payload[k]; if(v===undefined) continue;
+      const lbl=labels?labels[k]:k;
+      h+='<div class="resp-field"><span class="resp-label">'+esc(lbl)+'</span><span class="resp-value">'+esc(v)+'</span></div>';
+    }
+    h+='</div></div>';
+    return h;
+  }
+
+  function renderProcesses(payload) {
+    if(!Array.isArray(payload)) return null;
+    let h='<div class="resp-widget"><div class="resp-header">&#9654; processes <span class="resp-count">'+payload.length+' items</span></div>';
+    h+='<div class="resp-table-wrap"><table class="resp-table"><thead><tr><th>PID</th><th>Name</th></tr></thead><tbody>';
+    for(const p of payload) h+='<tr><td>'+esc(String(p.pid))+'</td><td>'+esc(p.name)+'</td></tr>';
+    h+='</tbody></table></div></div>';
+    return h;
+  }
+
+  function renderLs(payload) {
+    if(!Array.isArray(payload)) return null;
+    let h='<div class="resp-widget"><div class="resp-header">&#128196; ls <span class="resp-count">'+payload.length+' items</span></div>';
+    h+='<div class="resp-table-wrap"><table class="resp-table"><thead><tr><th>Name</th><th>Size</th><th>Mode</th></tr></thead><tbody>';
+    for(const f of payload){
+      const icon=f.is_dir?'&#128193; ':'&#128196; ';
+      const cls=f.is_dir?' class="resp-dir"':'';
+      h+='<tr'+cls+'><td>'+icon+esc(f.name)+'</td><td>'+humanSize(f.size)+'</td><td>'+esc(f.mode)+'</td></tr>';
+    }
+    h+='</tbody></table></div></div>';
+    return h;
+  }
+
+  function renderEnv(payload) {
+    if(!payload||typeof payload!=='object'||Array.isArray(payload)) return null;
+    const entries=Object.entries(payload).sort((a,b)=>a[0].localeCompare(b[0]));
+    let h='<div class="resp-widget"><div class="resp-header">&#128218; env <span class="resp-count">'+entries.length+' vars</span></div>';
+    h+='<div class="resp-table-wrap"><table class="resp-table"><thead><tr><th>Variable</th><th>Value</th></tr></thead><tbody>';
+    for(const[k,v]of entries) h+='<tr><td class="resp-key">'+esc(k)+'</td><td>'+esc(v)+'</td></tr>';
+    h+='</tbody></table></div></div>';
+    return h;
+  }
+
+  function renderShell(payload) {
+    if(!payload||typeof payload!=='object') return null;
+    let h='<div class="resp-widget"><div class="resp-header">&#9002; shell</div>';
+    if(payload.output) h+='<pre class="resp-pre">'+esc(payload.output)+'</pre>';
+    if(payload.error)  h+='<pre class="resp-pre resp-error">'+esc(payload.error)+'</pre>';
+    if(!payload.output&&!payload.error) h+='<div class="resp-empty">(no output)</div>';
+    h+='</div>';
+    return h;
   }
 
   /* ── Context menu & JSON viewer ──────────────────────────── */
@@ -741,9 +904,10 @@
     const text = extractMessageText(ctxTarget);
 
     if (action === 'copy') {
-      navigator.clipboard.writeText(text).catch(() => {});
+      navigator.clipboard.writeText(ctxTarget.dataset.raw || text).catch(() => {});
     } else if (action === 'view-json') {
-      const json = extractJsonFromText(text);
+      const src = ctxTarget.dataset.raw || text;
+      const json = extractJsonFromText(src);
       if (json) {
         $jsonBody.innerHTML = syntaxHighlight(json);
       } else {

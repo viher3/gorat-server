@@ -3,6 +3,7 @@ package socket
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,8 +19,15 @@ import (
 
 // StartServer listens for TCP connections from agents.
 // It stops accepting when ctx is cancelled and closes every active connection.
-func StartServer(ctx context.Context, address string, log *slog.Logger, bus *commandbus.Bus, router *message.Router, clients *network.Clients, notifier network.Notifier) error {
-	listener, err := net.Listen("tcp", address)
+// When tlsCfg is non-nil the listener requires TLS.
+func StartServer(ctx context.Context, address string, log *slog.Logger, bus *commandbus.Bus, router *message.Router, clients *network.Clients, notifier network.Notifier, tlsCfg *tls.Config) error {
+	var listener net.Listener
+	var err error
+	if tlsCfg != nil {
+		listener, err = tls.Listen("tcp", address, tlsCfg)
+	} else {
+		listener, err = net.Listen("tcp", address)
+	}
 	if err != nil {
 		return err
 	}

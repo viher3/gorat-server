@@ -26,7 +26,7 @@ var upgrader = websocket.Upgrader{
 
 // StartServer runs the HTTP server that serves the web panel UI,
 // the WebSocket endpoint and the REST API.
-func StartServer(ctx context.Context, address string, log *slog.Logger, clients *network.Clients, hub *Hub, token string, store storage.Store) error {
+func StartServer(ctx context.Context, address string, log *slog.Logger, clients *network.Clients, hub *Hub, token string, store storage.Store, tlsCert, tlsKey string) error {
 	mux := http.NewServeMux()
 
 	// ── WebSocket ──────────────────────────────────────────────
@@ -125,6 +125,15 @@ func StartServer(ctx context.Context, address string, log *slog.Logger, clients 
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
+
+	if tlsCert != "" && tlsKey != "" {
+		log.Info("panel server listening (TLS)", "address", address)
+		if err := srv.ListenAndServeTLS(tlsCert, tlsKey); errors.Is(err, http.ErrServerClosed) {
+			return nil
+		} else {
+			return err
+		}
+	}
 
 	log.Info("panel server listening", "address", address)
 	if err := srv.ListenAndServe(); errors.Is(err, http.ErrServerClosed) {
