@@ -116,6 +116,22 @@ func (s *SQLiteStore) RenameClient(id, newName string) error {
 	return err
 }
 
+func (s *SQLiteStore) DeleteClient(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM command_log WHERE client_id = ?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM clients WHERE id = ?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
 // ── Command log ────────────────────────────────────────────────────────
 
 func (s *SQLiteStore) LogCommand(entry LogEntry) error {

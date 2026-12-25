@@ -19,6 +19,9 @@ type Store interface {
 	// RenameClient updates the display name of a client.
 	RenameClient(id, newName string) error
 
+	// DeleteClient removes a client and all its command log history.
+	DeleteClient(id string) error
+
 	// GetCommandLog returns the last `limit` entries for a client,
 	// in chronological order (oldest first), skipping `offset`.
 	GetCommandLog(clientID string, limit, offset int) ([]LogEntry, error)

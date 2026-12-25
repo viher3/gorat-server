@@ -336,6 +336,7 @@
 
 <div class="sidebar-ctx-menu" id="sidebar-ctx-menu">
   <div class="sidebar-ctx-item" data-action="rename">&#9998; Rename</div>
+  <div class="sidebar-ctx-item" data-action="delete" style="color:var(--red)">&#128465; Delete</div>
 </div>
 
 <div id="rename-modal">
@@ -549,6 +550,15 @@
         if(clients[msg.client_id]) clients[msg.client_id].name = msg.name;
         renderClientList();
         if(selectedClientID===msg.client_id) renderDetail();
+        break;
+      case 'client_deleted':
+        delete clients[msg.client_id];
+        delete liveLogs[msg.client_id];
+        if(selectedClientID===msg.client_id){
+          selectedClientID=null; historyEntries=[];
+          $detailView.style.display='none'; $emptyState.style.display='flex';
+        }
+        renderClientList();
         break;
       case 'error':
         if(selectedClientID){ addLive(selectedClientID,'error','✗ '+msg.message); renderTerminal(); }
@@ -999,6 +1009,14 @@
       $renameModal.classList.add('show');
       $renameInput.focus();
       $renameInput.select();
+    } else if (item.dataset.action === 'delete' && renameClientID) {
+      const c = clients[renameClientID];
+      const label = c ? (c.name || c.id) : renameClientID;
+      if (confirm('Delete client "' + label + '" and all its history?')) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ action: 'delete_client', client_id: renameClientID }));
+        }
+      }
     }
     $sidebarCtx.classList.remove('show');
   });

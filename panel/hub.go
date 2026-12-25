@@ -226,6 +226,8 @@ func (h *Hub) handleBrowserMessage(sender *wsConn, raw []byte) {
 		}
 		_ = json.Unmarshal(raw, &rename)
 		h.handleRenameClient(sender, msg.ClientID, rename.Name)
+	case "delete_client":
+		h.handleDeleteClient(sender, msg.ClientID)
 	default:
 		h.log.Warn("unknown browser action", "action", msg.Action)
 	}
@@ -324,6 +326,32 @@ func (h *Hub) handleRenameClient(sender *wsConn, clientID, newName string) {
 		"event":     "client_renamed",
 		"client_id": clientID,
 		"name":      newName,
+	})
+}
+
+func (h *Hub) handleDeleteClient(sender *wsConn, clientID string) {
+	if clientID == "" {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "client_id is required",
+		})
+		return
+	}
+
+	if client, ok := h.tcpClients.GetClient(clientID); ok {
+		client.Close()
+	}
+	h.tcpClients.RemoveClient(clientID)
+
+	if h.store != nil {
+		if err := h.store.DeleteClient(clientID); err != nil {
+			h.log.Error("delete client failed", "error", err)
+		}
+	}
+
+	h.broadcast(map[string]any{
+		"event":     "client_deleted",
+		"client_id": clientID,
 	})
 }
 
