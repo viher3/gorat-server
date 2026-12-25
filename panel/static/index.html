@@ -235,6 +235,27 @@
 
   .log-entry { margin-bottom:2px; word-break:break-all; cursor:context-menu; }
 
+  /* ── Sidebar context menu ─────────────────────────────── */
+  .sidebar-ctx-menu {
+    position:fixed; z-index:200; background:var(--bg-side);
+    border:1px solid var(--border); border-radius:6px;
+    padding:4px 0; min-width:160px; box-shadow:0 8px 24px rgba(0,0,0,.5);
+    display:none;
+  }
+  .sidebar-ctx-menu.show { display:block; }
+  .sidebar-ctx-item {
+    padding:7px 14px; font-size:12px; cursor:pointer;
+    display:flex; align-items:center; gap:8px; color:var(--text);
+  }
+  .sidebar-ctx-item:hover { background:var(--bg-card); color:var(--accent); }
+
+  /* ── Rename modal ───────────────────────────────────────── */
+  #rename-modal {
+    position:fixed; inset:0; background:rgba(0,0,0,.7);
+    display:none; align-items:center; justify-content:center; z-index:90;
+  }
+  #rename-modal.show { display:flex; }
+
   ::-webkit-scrollbar { width:6px; }
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
@@ -311,6 +332,24 @@
 <div class="ctx-menu" id="ctx-menu">
   <div class="ctx-menu-item" data-action="copy"><span class="ctx-menu-icon">&#128203;</span> Copy</div>
   <div class="ctx-menu-item" data-action="view-json"><span class="ctx-menu-icon">&#123;&#125;</span> View formatted</div>
+</div>
+
+<div class="sidebar-ctx-menu" id="sidebar-ctx-menu">
+  <div class="sidebar-ctx-item" data-action="rename">&#9998; Rename</div>
+</div>
+
+<div id="rename-modal">
+  <div class="modal-box">
+    <h3>Rename client</h3>
+    <p>Set a friendly name / alias for this client</p>
+    <div class="modal-fields">
+      <div><label>Name</label><input id="rename-input" type="text" placeholder="e.g. web-server-01" /></div>
+    </div>
+    <div class="modal-actions">
+      <button class="modal-cancel" id="rename-cancel">Cancel</button>
+      <button class="modal-submit" id="rename-submit">Save</button>
+    </div>
+  </div>
 </div>
 
 <div id="json-modal">
@@ -506,6 +545,11 @@
         if(selectedClientID===msg.client_id) renderTerminal();
         break;
       }
+      case 'client_renamed':
+        if(clients[msg.client_id]) clients[msg.client_id].name = msg.name;
+        renderClientList();
+        if(selectedClientID===msg.client_id) renderDetail();
+        break;
       case 'error':
         if(selectedClientID){ addLive(selectedClientID,'error','✗ '+msg.message); renderTerminal(); }
         break;
@@ -921,6 +965,59 @@
   $jsonClose.addEventListener('click', () => $jsonModal.classList.remove('show'));
   $jsonModal.addEventListener('click', e => { if (e.target === $jsonModal) $jsonModal.classList.remove('show'); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && $jsonModal.classList.contains('show')) $jsonModal.classList.remove('show'); });
+
+  /* ── Sidebar context menu (rename) ────────────────────── */
+  const $sidebarCtx    = document.getElementById('sidebar-ctx-menu');
+  const $renameModal   = document.getElementById('rename-modal');
+  const $renameInput   = document.getElementById('rename-input');
+  const $renameCancel  = document.getElementById('rename-cancel');
+  const $renameSubmit  = document.getElementById('rename-submit');
+  let renameClientID   = null;
+
+  $clientList.addEventListener('contextmenu', e => {
+    const item = e.target.closest('.client-item');
+    if (!item) return;
+    e.preventDefault();
+    renameClientID = item.dataset.id;
+    let x = e.clientX, y = e.clientY;
+    $sidebarCtx.classList.add('show');
+    const rect = $sidebarCtx.getBoundingClientRect();
+    if (x + rect.width > window.innerWidth) x = window.innerWidth - rect.width - 4;
+    if (y + rect.height > window.innerHeight) y = window.innerHeight - rect.height - 4;
+    $sidebarCtx.style.left = x + 'px';
+    $sidebarCtx.style.top = y + 'px';
+  });
+
+  document.addEventListener('click', () => $sidebarCtx.classList.remove('show'));
+
+  $sidebarCtx.addEventListener('click', e => {
+    const item = e.target.closest('.sidebar-ctx-item');
+    if (!item) return;
+    if (item.dataset.action === 'rename' && renameClientID) {
+      const c = clients[renameClientID];
+      $renameInput.value = c ? (c.name || '') : '';
+      $renameModal.classList.add('show');
+      $renameInput.focus();
+      $renameInput.select();
+    }
+    $sidebarCtx.classList.remove('show');
+  });
+
+  function closeRenameModal() { $renameModal.classList.remove('show'); renameClientID = null; }
+
+  $renameCancel.addEventListener('click', closeRenameModal);
+  $renameModal.addEventListener('click', e => { if (e.target === $renameModal) closeRenameModal(); });
+
+  function submitRename() {
+    const name = $renameInput.value.trim();
+    if (!name || !renameClientID || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ action: 'rename_client', client_id: renameClientID, name }));
+    closeRenameModal();
+  }
+
+  $renameSubmit.addEventListener('click', submitRename);
+  $renameInput.addEventListener('keydown', e => { if (e.key === 'Enter') submitRename(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $renameModal.classList.contains('show')) closeRenameModal(); });
 
   /* ── Boot ───────────────────────────────────────────────── */
   (async()=>{

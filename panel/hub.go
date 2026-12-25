@@ -220,6 +220,12 @@ func (h *Hub) handleBrowserMessage(sender *wsConn, raw []byte) {
 		h.handleSendCommand(sender, msg.ClientID, msg.Command)
 	case "list_clients":
 		h.handleListClients(sender)
+	case "rename_client":
+		var rename struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(raw, &rename)
+		h.handleRenameClient(sender, msg.ClientID, rename.Name)
 	default:
 		h.log.Warn("unknown browser action", "action", msg.Action)
 	}
@@ -285,6 +291,39 @@ func (h *Hub) handleListClients(sender *wsConn) {
 	h.sendToWS(sender, map[string]any{
 		"event":   "clients_list",
 		"clients": list,
+	})
+}
+
+func (h *Hub) handleRenameClient(sender *wsConn, clientID, newName string) {
+	if clientID == "" || newName == "" {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "client_id and name are required",
+		})
+		return
+	}
+
+	client, ok := h.tcpClients.GetClient(clientID)
+	if !ok {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "client not found: " + clientID,
+		})
+		return
+	}
+
+	client.Name = newName
+
+	if h.store != nil {
+		if err := h.store.RenameClient(clientID, newName); err != nil {
+			h.log.Error("rename client failed", "error", err)
+		}
+	}
+
+	h.broadcast(map[string]any{
+		"event":     "client_renamed",
+		"client_id": clientID,
+		"name":      newName,
 	})
 }
 

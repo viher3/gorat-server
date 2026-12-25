@@ -111,6 +111,11 @@ func (s *SQLiteStore) ListKnownClients() ([]ClientRecord, error) {
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) RenameClient(id, newName string) error {
+	_, err := s.db.Exec(`UPDATE clients SET name = ? WHERE id = ?`, newName, id)
+	return err
+}
+
 // ── Command log ────────────────────────────────────────────────────────
 
 func (s *SQLiteStore) LogCommand(entry LogEntry) error {

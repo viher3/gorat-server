@@ -84,7 +84,6 @@ func handleConnection(ctx context.Context, conn net.Conn, log *slog.Logger, bus 
 	defer func() {
 		if client != nil {
 			client.Close()
-			clients.RemoveClient(clientID)
 			if notifier != nil {
 				notifier.ClientDisconnected(clientID)
 			}
@@ -128,17 +127,18 @@ func handleConnection(ctx context.Context, conn net.Conn, log *slog.Logger, bus 
 			cid = p.ClientID
 		}
 
-		// Register or re-register the client on the first identified message.
+		// Register or reconnect the client on the first identified message.
 		if client == nil && cid != "" {
 			clientID = cid
 
-			if old, exists := clients.GetClient(clientID); exists {
-				old.Close()
-				clients.RemoveClient(clientID)
+			if existing, exists := clients.GetClient(clientID); exists {
+				existing.Reconnect()
+				existing.PublicIP = conn.RemoteAddr().String()
+				client = existing
+			} else {
+				client = clientmodel.NewClient(clientID, clientID, conn.RemoteAddr().String(), "")
+				clients.AddClient(clientID, client)
 			}
-
-			client = clientmodel.NewClient(clientID, clientID, conn.RemoteAddr().String(), "")
-			clients.AddClient(clientID, client)
 			go writeLoop(conn, client, connLog)
 
 			connLog = connLog.With("client_id", clientID)

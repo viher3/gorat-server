@@ -16,6 +16,9 @@ type Store interface {
 	// LogCommand persists a single sent or received command.
 	LogCommand(entry LogEntry) error
 
+	// RenameClient updates the display name of a client.
+	RenameClient(id, newName string) error
+
 	// GetCommandLog returns the last `limit` entries for a client,
 	// in chronological order (oldest first), skipping `offset`.
 	GetCommandLog(clientID string, limit, offset int) ([]LogEntry, error)

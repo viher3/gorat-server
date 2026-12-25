@@ -99,6 +99,20 @@ func (c *Client) Done() <-chan struct{} {
 	return c.done
 }
 
+// Reconnect replaces the internal channels so a new TCP connection can
+// drive this client while keeping the same identity and map entry.
+// The old connection's read/write goroutines will notice the closed
+// done channel and exit.
+func (c *Client) Reconnect() {
+	c.once.Do(func() { close(c.done) })
+
+	c.outbound = make(chan []byte, 256)
+	c.done = make(chan struct{})
+	c.once = sync.Once{}
+	c.IsConnected = true
+	c.LastSeen = time.Now().Unix()
+}
+
 // Close shuts down the client's outbound path.
 func (c *Client) Close() {
 	c.once.Do(func() {
