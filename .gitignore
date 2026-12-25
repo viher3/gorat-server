@@ -2,3 +2,7 @@ var/logs/
 *.key
 *.crt
 *.pem
+gorat-server
+*.db
+*.db-shm
+*.db-wal
