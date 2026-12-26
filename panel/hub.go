@@ -130,17 +130,27 @@ func (h *Hub) ClientReconnected(clientID string, client *clientmodel.Client) {
 
 func (h *Hub) ClientMessage(clientID string, raw []byte) {
 	var env struct {
+		Action    string `json:"action"`
 		RequestID string `json:"request_id"`
 	}
 	_ = json.Unmarshal(raw, &env)
 
-	// Persist incoming message.
+	// For download responses, strip the bulky base64 content before
+	// broadcasting to the panel and persisting to the DB.  The download
+	// handler already saves the file and emits its own download_saved /
+	// download_error events, so the panel doesn't need the raw bytes.
+	panelRaw := raw
+	if env.Action == "download" {
+		panelRaw = stripDownloadContent(raw)
+	}
+
+	// Persist incoming message (without heavy download content).
 	if h.store != nil {
 		_ = h.store.LogCommand(storage.LogEntry{
 			ClientID:  clientID,
 			RequestID: env.RequestID,
 			Direction: "received",
-			Payload:   string(raw),
+			Payload:   string(panelRaw),
 			CreatedAt: time.Now().Unix(),
 		})
 	}
@@ -148,12 +158,45 @@ func (h *Hub) ClientMessage(clientID string, raw []byte) {
 	event := map[string]any{
 		"event":     "client_message",
 		"client_id": clientID,
-		"data":      json.RawMessage(raw),
+		"data":      json.RawMessage(panelRaw),
 	}
 	if env.RequestID != "" {
 		event["request_id"] = env.RequestID
 	}
 	h.Broadcast(event)
+}
+
+// stripDownloadContent removes the base64 "content" field from a download
+// response so the panel and DB only store lightweight metadata.
+func stripDownloadContent(raw []byte) []byte {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return raw
+	}
+
+	payloadRaw, ok := m["payload"]
+	if !ok {
+		return raw
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
+		return raw
+	}
+
+	delete(payload, "content")
+
+	newPayload, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	m["payload"] = newPayload
+
+	out, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // ── WebSocket lifecycle ────────────────────────────────────────────────

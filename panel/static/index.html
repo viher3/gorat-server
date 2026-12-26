@@ -861,6 +861,7 @@
       case 'ls':         return renderLs(payload);
       case 'env':        return renderEnv(payload);
       case 'shell':      return renderShell(payload);
+      case 'download':   return renderDownload(payload);
       case 'pong':       return '<span class="resp-badge">&#10003; pong &mdash; alive</span>';
       case 'ping':       return '<span class="resp-badge">&#9889; ping</span>';
       default:           return null;
@@ -919,6 +920,19 @@
     if(payload.error)  h+='<pre class="resp-pre resp-error">'+esc(payload.error)+'</pre>';
     if(!payload.output&&!payload.error) h+='<div class="resp-empty">(no output)</div>';
     h+='</div>';
+    return h;
+  }
+
+  function renderDownload(payload) {
+    if(!payload||typeof payload!=='object') return null;
+    if(payload.error) {
+      return '<div class="resp-widget"><div class="resp-header">&#11015; download</div>'+
+        '<pre class="resp-pre resp-error">'+esc(payload.path||'')+': '+esc(payload.error)+'</pre></div>';
+    }
+    let h='<div class="resp-widget"><div class="resp-header">&#11015; download</div><div class="resp-grid">';
+    if(payload.path) h+='<div class="resp-field"><span class="resp-label">Path</span><span class="resp-value">'+esc(payload.path)+'</span></div>';
+    if(payload.size!=null) h+='<div class="resp-field"><span class="resp-label">Size</span><span class="resp-value">'+humanSize(payload.size)+'</span></div>';
+    h+='</div></div>';
     return h;
   }
 
