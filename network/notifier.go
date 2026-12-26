@@ -7,12 +7,14 @@ import clientmodel "github.com/viher3/gorat-server/network/model"
 type Notifier interface {
 	ClientConnected(clientID string, client *clientmodel.Client)
 	ClientDisconnected(clientID string)
+	ClientReconnected(clientID string, client *clientmodel.Client)
 	ClientMessage(clientID string, raw []byte)
 }
 
 // NopNotifier is a no-op implementation used when no panel is active.
 type NopNotifier struct{}
 
-func (NopNotifier) ClientConnected(string, *clientmodel.Client) {}
-func (NopNotifier) ClientDisconnected(string)                   {}
-func (NopNotifier) ClientMessage(string, []byte)                {}
+func (NopNotifier) ClientConnected(string, *clientmodel.Client)   {}
+func (NopNotifier) ClientDisconnected(string)                     {}
+func (NopNotifier) ClientReconnected(string, *clientmodel.Client) {}
+func (NopNotifier) ClientMessage(string, []byte)                  {}

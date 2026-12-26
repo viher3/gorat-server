@@ -22,9 +22,28 @@ type Store interface {
 	// DeleteClient removes a client and all its command log history.
 	DeleteClient(id string) error
 
+	// ClearCommandLog deletes all command log entries for a client.
+	ClearCommandLog(clientID string) error
+
 	// GetCommandLog returns the last `limit` entries for a client,
 	// in chronological order (oldest first), skipping `offset`.
 	GetCommandLog(clientID string, limit, offset int) ([]LogEntry, error)
+
+	// CreateTransfer inserts a new file transfer record.
+	CreateTransfer(t TransferRecord) error
+
+	// UpdateTransfer updates an existing file transfer record.
+	UpdateTransfer(t TransferRecord) error
+
+	// GetTransfer returns a single transfer by ID.
+	GetTransfer(id string) (TransferRecord, error)
+
+	// GetActiveTransfersForClient returns transfers in a resumable state
+	// (PENDING, IN_PROGRESS, INTERRUPTED, RESUMING) for the given client.
+	GetActiveTransfersForClient(clientID string) ([]TransferRecord, error)
+
+	// ListTransfers returns transfers ordered by updated_at descending.
+	ListTransfers(limit, offset int) ([]TransferRecord, error)
 
 	Close() error
 }
@@ -49,4 +68,22 @@ type LogEntry struct {
 	Direction string `json:"direction"` // "sent" | "received"
 	Payload   string `json:"payload"`   // raw JSON
 	CreatedAt int64  `json:"created_at"`
+}
+
+// TransferRecord is a row in the file_transfers table.
+type TransferRecord struct {
+	ID            string `json:"id"`
+	ClientID      string `json:"client_id"`
+	SourcePath    string `json:"source_path"`
+	DestPath      string `json:"dest_path"`
+	Status        string `json:"status"`
+	TotalSize     int64  `json:"total_size"`
+	BytesReceived int64  `json:"bytes_received"`
+	SHA256        string `json:"sha256"`
+	FileModTime   int64  `json:"file_mod_time"`
+	ChunkSize     int    `json:"chunk_size"`
+	PartPath      string `json:"part_path"`
+	Error         string `json:"error"`
+	CreatedAt     int64  `json:"created_at"`
+	UpdatedAt     int64  `json:"updated_at"`
 }

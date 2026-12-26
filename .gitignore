@@ -6,3 +6,5 @@ gorat-server
 *.db
 *.db-shm
 *.db-wal
+.openidea
+transfers/

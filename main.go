@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/viher3/gorat-server/config"
+	"github.com/viher3/gorat-server/features/download"
+	"github.com/viher3/gorat-server/features/filetransfer"
 	"github.com/viher3/gorat-server/features/ping"
 	"github.com/viher3/gorat-server/network"
 	clientmodel "github.com/viher3/gorat-server/network/model"
@@ -73,6 +75,19 @@ func main() {
 
 	ping.Register(bus, router, clients)
 
+	// File transfer feature (requires persistence).
+	var transferMgr *filetransfer.Manager
+	if store != nil {
+		ftLog := logger.New("filetransfer")
+		transferMgr = filetransfer.Register(bus, router, clients, store, filetransfer.TransferConfig{
+			TransferDir: cfg.TransferDir,
+			MaxFileSize: cfg.MaxFileSize,
+			ChunkSize:   cfg.ChunkSize,
+		}, ftLog)
+		transferMgr.StartTimeoutMonitor(ctx)
+		appLog.Info("file transfer enabled", "dir", cfg.TransferDir)
+	}
+
 	// Restore previously-known clients from the DB (shown as offline
 	// until they reconnect).
 	if store != nil {
@@ -94,6 +109,15 @@ func main() {
 
 	// ── Panel hub ────────────────────────────────────────────
 	hub := panel.NewHub(clients, panelLog, store)
+	if transferMgr != nil {
+		hub.SetTransferManager(transferMgr)
+		transferMgr.SetBroadcaster(hub.Broadcast)
+	}
+	// Download feature.
+	dlLog := logger.New("download")
+	download.Register(bus, router, cfg.TransferDir, cfg.MaxFileSize, dlLog, hub.Broadcast)
+	appLog.Info("download feature enabled", "dir", cfg.TransferDir)
+
 	hub.StartHeartbeat(ctx, 30*time.Second)
 
 	var wg sync.WaitGroup

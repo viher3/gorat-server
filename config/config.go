@@ -17,6 +17,10 @@ type Config struct {
 	PanelTLSCert string // empty = plain HTTP for panel
 	PanelTLSKey  string
 	Version    string
+
+	TransferDir string // base directory for received files
+	MaxFileSize int64  // maximum allowed transfer size in bytes
+	ChunkSize   int    // default chunk size in bytes
 }
 
 const AppVersion = "0.0.3"
@@ -32,6 +36,9 @@ func NewConfig() *Config {
 	tlsKey := flag.String("tls-key", "", "Path to TLS private key for agent socket (empty = no TLS)")
 	panelTLSCert := flag.String("panel-tls-cert", "", "Path to TLS certificate for web panel (empty = plain HTTP)")
 	panelTLSKey := flag.String("panel-tls-key", "", "Path to TLS private key for web panel (empty = plain HTTP)")
+	transferDir := flag.String("transfer-dir", "./transfers", "Base directory for received file transfers")
+	maxFileSize := flag.Int64("max-file-size", 1<<30, "Maximum file transfer size in bytes (default 1 GB)")
+	chunkSize := flag.Int("chunk-size", 65536, "Default chunk size in bytes for file transfers")
 
 	flag.Parse()
 
@@ -47,6 +54,9 @@ func NewConfig() *Config {
 		TLSKey:       *tlsKey,
 		PanelTLSCert: *panelTLSCert,
 		PanelTLSKey:  *panelTLSKey,
+		TransferDir:  *transferDir,
+		MaxFileSize:  *maxFileSize,
+		ChunkSize:    *chunkSize,
 	}
 }
 

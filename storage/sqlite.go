@@ -61,12 +61,32 @@ func (s *SQLiteStore) migrate() error {
 
 		CREATE INDEX IF NOT EXISTS idx_cmdlog_client
 			ON command_log(client_id, created_at);
+
+		CREATE TABLE IF NOT EXISTS file_transfers (
+			id             TEXT PRIMARY KEY,
+			client_id      TEXT NOT NULL,
+			source_path    TEXT NOT NULL,
+			dest_path      TEXT NOT NULL,
+			status         TEXT NOT NULL DEFAULT 'PENDING',
+			total_size     INTEGER NOT NULL DEFAULT 0,
+			bytes_received INTEGER NOT NULL DEFAULT 0,
+			sha256         TEXT NOT NULL DEFAULT '',
+			file_mod_time  INTEGER NOT NULL DEFAULT 0,
+			chunk_size     INTEGER NOT NULL DEFAULT 65536,
+			part_path      TEXT NOT NULL DEFAULT '',
+			error          TEXT NOT NULL DEFAULT '',
+			created_at     INTEGER NOT NULL,
+			updated_at     INTEGER NOT NULL
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_transfers_client_status
+			ON file_transfers(client_id, status);
 	`
 	if _, err := s.db.Exec(ddl); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(
-		`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '1')`,
+		`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '2')`,
 	)
 	return err
 }
@@ -134,6 +154,11 @@ func (s *SQLiteStore) DeleteClient(id string) error {
 
 // ── Command log ────────────────────────────────────────────────────────
 
+func (s *SQLiteStore) ClearCommandLog(clientID string) error {
+	_, err := s.db.Exec(`DELETE FROM command_log WHERE client_id = ?`, clientID)
+	return err
+}
+
 func (s *SQLiteStore) LogCommand(entry LogEntry) error {
 	_, err := s.db.Exec(`
 		INSERT INTO command_log (client_id, request_id, direction, payload, created_at)
@@ -173,6 +198,102 @@ func (s *SQLiteStore) GetCommandLog(clientID string, limit, offset int) ([]LogEn
 			return nil, err
 		}
 		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ── File transfers ────────────────────────────────────────────────────
+
+func (s *SQLiteStore) CreateTransfer(t TransferRecord) error {
+	_, err := s.db.Exec(`
+		INSERT INTO file_transfers
+			(id, client_id, source_path, dest_path, status, total_size,
+			 bytes_received, sha256, file_mod_time, chunk_size, part_path,
+			 error, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, t.ID, t.ClientID, t.SourcePath, t.DestPath, t.Status, t.TotalSize,
+		t.BytesReceived, t.SHA256, t.FileModTime, t.ChunkSize, t.PartPath,
+		t.Error, t.CreatedAt, t.UpdatedAt)
+	return err
+}
+
+func (s *SQLiteStore) UpdateTransfer(t TransferRecord) error {
+	_, err := s.db.Exec(`
+		UPDATE file_transfers SET
+			status         = ?,
+			total_size     = ?,
+			bytes_received = ?,
+			sha256         = ?,
+			file_mod_time  = ?,
+			chunk_size     = ?,
+			part_path      = ?,
+			error          = ?,
+			updated_at     = ?
+		WHERE id = ?
+	`, t.Status, t.TotalSize, t.BytesReceived, t.SHA256, t.FileModTime,
+		t.ChunkSize, t.PartPath, t.Error, t.UpdatedAt, t.ID)
+	return err
+}
+
+func (s *SQLiteStore) GetTransfer(id string) (TransferRecord, error) {
+	var t TransferRecord
+	err := s.db.QueryRow(`
+		SELECT id, client_id, source_path, dest_path, status, total_size,
+		       bytes_received, sha256, file_mod_time, chunk_size, part_path,
+		       error, created_at, updated_at
+		FROM file_transfers WHERE id = ?
+	`, id).Scan(&t.ID, &t.ClientID, &t.SourcePath, &t.DestPath, &t.Status,
+		&t.TotalSize, &t.BytesReceived, &t.SHA256, &t.FileModTime,
+		&t.ChunkSize, &t.PartPath, &t.Error, &t.CreatedAt, &t.UpdatedAt)
+	return t, err
+}
+
+func (s *SQLiteStore) GetActiveTransfersForClient(clientID string) ([]TransferRecord, error) {
+	rows, err := s.db.Query(`
+		SELECT id, client_id, source_path, dest_path, status, total_size,
+		       bytes_received, sha256, file_mod_time, chunk_size, part_path,
+		       error, created_at, updated_at
+		FROM file_transfers
+		WHERE client_id = ? AND status IN ('PENDING', 'IN_PROGRESS', 'INTERRUPTED', 'RESUMING')
+		ORDER BY created_at ASC
+	`, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTransfers(rows)
+}
+
+func (s *SQLiteStore) ListTransfers(limit, offset int) ([]TransferRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`
+		SELECT id, client_id, source_path, dest_path, status, total_size,
+		       bytes_received, sha256, file_mod_time, chunk_size, part_path,
+		       error, created_at, updated_at
+		FROM file_transfers
+		ORDER BY updated_at DESC
+		LIMIT ? OFFSET ?
+	`, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTransfers(rows)
+}
+
+func scanTransfers(rows *sql.Rows) ([]TransferRecord, error) {
+	var out []TransferRecord
+	for rows.Next() {
+		var t TransferRecord
+		if err := rows.Scan(&t.ID, &t.ClientID, &t.SourcePath, &t.DestPath,
+			&t.Status, &t.TotalSize, &t.BytesReceived, &t.SHA256,
+			&t.FileModTime, &t.ChunkSize, &t.PartPath, &t.Error,
+			&t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
 	}
 	return out, rows.Err()
 }

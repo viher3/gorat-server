@@ -52,7 +52,8 @@ func StartServer(ctx context.Context, address string, log *slog.Logger, clients 
 	})
 
 	// ── REST: command log for a single client ──────────────────
-	// GET /api/clients/{id}/log?limit=200&offset=0
+	// GET    /api/clients/{id}/log?limit=200&offset=0
+	// DELETE /api/clients/{id}/log
 	mux.HandleFunc("/api/clients/", func(w http.ResponseWriter, r *http.Request) {
 		// Parse "/{id}/log" after the prefix.
 		path := strings.TrimPrefix(r.URL.Path, "/api/clients/")
@@ -68,6 +69,20 @@ func StartServer(ctx context.Context, address string, log *slog.Logger, clients 
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+
+		if r.Method == http.MethodDelete {
+			if store == nil {
+				json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				return
+			}
+			if err := store.ClearCommandLog(clientID); err != nil {
+				log.Error("clear history error", "error", err)
+				http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
 
 		if store == nil {
 			json.NewEncoder(w).Encode([]any{})

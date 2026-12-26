@@ -336,6 +336,7 @@
 
 <div class="sidebar-ctx-menu" id="sidebar-ctx-menu">
   <div class="sidebar-ctx-item" data-action="rename">&#9998; Rename</div>
+  <div class="sidebar-ctx-item" data-action="clear-history">&#128465; Clear history</div>
   <div class="sidebar-ctx-item" data-action="delete" style="color:var(--red)">&#128465; Delete</div>
 </div>
 
@@ -560,6 +561,29 @@
         }
         renderClientList();
         break;
+      case 'transfer_started':
+      case 'transfer_progress':
+      case 'transfer_completed':
+      case 'transfer_failed':
+        handleTransferEvent(msg);
+        break;
+      case 'download_saved':
+        addLive(msg.client_id,'received','✓ downloaded '+msg.source+' ('+humanSize(msg.size)+')');
+        if(selectedClientID===msg.client_id) renderTerminal();
+        break;
+      case 'download_error':
+        addLive(msg.client_id,'error','✗ download failed: '+msg.path+' — '+msg.error);
+        if(selectedClientID===msg.client_id) renderTerminal();
+        break;
+      case 'history_cleared':
+        if(selectedClientID===msg.client_id){
+          historyEntries=[];
+          liveLogs[msg.client_id]=[];
+          renderTerminal();
+        } else {
+          if(liveLogs[msg.client_id]) liveLogs[msg.client_id]=[];
+        }
+        break;
       case 'error':
         if(selectedClientID){ addLive(selectedClientID,'error','✗ '+msg.message); renderTerminal(); }
         break;
@@ -660,6 +684,13 @@
       }
       return '<div class="log-entry '+e.type+'"><span class="log-ts">'+ts+'</span>'+esc(e.text)+'</div>';
     }).join('');
+
+    // 3) Active transfer progress bars for this client.
+    for (const [id, s] of Object.entries(transferStates)) {
+      if (s.clientID !== selectedClientID) continue;
+      const cls = s.status==='completed'?'received':s.status==='failed'?'error':'info';
+      html += '<div id="xfer-'+escAttr(id)+'" class="log-entry '+cls+'">'+renderTransferBar(s)+'</div>';
+    }
 
     $terminal.innerHTML = html;
     $terminal.scrollTop = $terminal.scrollHeight;
@@ -891,6 +922,65 @@
     return h;
   }
 
+  /* ── File transfer progress (ASCII bar) ───────────────────── */
+  const transferStates = {};
+
+  function handleTransferEvent(msg) {
+    const id = msg.transfer_id;
+    const ev = msg.event;
+    const status = ev==='transfer_completed' ? 'completed' : ev==='transfer_failed' ? 'failed' : 'active';
+
+    transferStates[id] = {
+      clientID:   msg.client_id,
+      sourcePath: msg.source_path || (transferStates[id]&&transferStates[id].sourcePath) || '',
+      received:   msg.bytes_received!=null ? msg.bytes_received : (status==='completed' ? msg.total_size : 0),
+      total:      msg.total_size || (transferStates[id]&&transferStates[id].total) || 0,
+      status:     status,
+      error:      msg.error || '',
+      destPath:   msg.dest_path || '',
+      ts:         new Date()
+    };
+
+    if (msg.client_id !== selectedClientID) return;
+
+    let el = document.getElementById('xfer-'+id);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'xfer-'+id;
+      $terminal.appendChild(el);
+    }
+
+    const s = transferStates[id];
+    el.className = 'log-entry '+(s.status==='completed'?'received':s.status==='failed'?'error':'info');
+    el.innerHTML = renderTransferBar(s);
+    $terminal.scrollTop = $terminal.scrollHeight;
+
+    if (status==='completed' || status==='failed') {
+      addLive(msg.client_id, status==='completed'?'received':'error', el.textContent, '', el.innerHTML);
+      delete transferStates[id];
+      el.remove();
+      renderTerminal();
+    }
+  }
+
+  function renderTransferBar(s) {
+    const filename = s.sourcePath.split('/').pop() || s.sourcePath;
+    const barW = 25;
+    const pct = s.total>0 ? Math.min(s.received/s.total, 1) : 0;
+    const filled = Math.round(pct*barW);
+    const bar = '\u2588'.repeat(filled) + '\u2591'.repeat(barW-filled);
+    const pctStr = Math.round(pct*100)+'%';
+    const ts = s.ts.toLocaleTimeString();
+
+    if (s.status==='completed') {
+      return '<span class="log-ts">'+ts+'</span>\u2713 '+esc(filename)+' <span style="color:var(--green)">['+bar+']</span> 100% \u00b7 '+humanSize(s.total)+' \u2014 saved';
+    }
+    if (s.status==='failed') {
+      return '<span class="log-ts">'+ts+'</span>\u2717 '+esc(filename)+' <span style="color:var(--red)">['+bar+']</span> '+pctStr+' \u2014 '+esc(s.error||'error');
+    }
+    return '<span class="log-ts">'+ts+'</span>\u2b07 '+esc(filename)+' <span style="color:var(--accent)">['+bar+']</span> '+pctStr+' \u00b7 '+humanSize(s.received)+' / '+humanSize(s.total);
+  }
+
   /* ── Context menu & JSON viewer ──────────────────────────── */
   const $ctxMenu      = document.getElementById('ctx-menu');
   const $jsonModal    = document.getElementById('json-modal');
@@ -1009,6 +1099,14 @@
       $renameModal.classList.add('show');
       $renameInput.focus();
       $renameInput.select();
+    } else if (item.dataset.action === 'clear-history' && renameClientID) {
+      const c = clients[renameClientID];
+      const label = c ? (c.name || c.id) : renameClientID;
+      if (confirm('Clear all message history for "' + label + '"?')) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ action: 'clear_history', client_id: renameClientID }));
+        }
+      }
     } else if (item.dataset.action === 'delete' && renameClientID) {
       const c = clients[renameClientID];
       const label = c ? (c.name || c.id) : renameClientID;

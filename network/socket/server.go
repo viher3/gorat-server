@@ -131,10 +131,12 @@ func handleConnection(ctx context.Context, conn net.Conn, log *slog.Logger, bus 
 		if client == nil && cid != "" {
 			clientID = cid
 
+			reconnected := false
 			if existing, exists := clients.GetClient(clientID); exists {
 				existing.Reconnect()
 				existing.PublicIP = conn.RemoteAddr().String()
 				client = existing
+				reconnected = true
 			} else {
 				client = clientmodel.NewClient(clientID, clientID, conn.RemoteAddr().String(), "")
 				clients.AddClient(clientID, client)
@@ -145,7 +147,11 @@ func handleConnection(ctx context.Context, conn net.Conn, log *slog.Logger, bus 
 			connLog.Info("client registered")
 
 			if notifier != nil {
-				notifier.ClientConnected(clientID, client)
+				if reconnected {
+					notifier.ClientReconnected(clientID, client)
+				} else {
+					notifier.ClientConnected(clientID, client)
+				}
 			}
 		}
 
@@ -153,13 +159,21 @@ func handleConnection(ctx context.Context, conn net.Conn, log *slog.Logger, bus 
 			client.Connected()
 		}
 
-		// Forward raw message to the web panel.
-		if notifier != nil && clientID != "" {
+		// Forward raw message to the web panel, but skip pings so
+		// they don't flood the chat history.
+		if notifier != nil && clientID != "" && envelope.Action != "ping" {
 			notifier.ClientMessage(clientID, []byte(raw))
 		}
 
 		// Dispatch through the command bus.
-		cmd, err := router.Decode([]byte(raw))
+		// Enrich payload with client_id so handlers always have it.
+		dispatchRaw := []byte(raw)
+		if clientID != "" {
+			if enriched, err := injectClientID(dispatchRaw, clientID); err == nil {
+				dispatchRaw = enriched
+			}
+		}
+		cmd, err := router.Decode(dispatchRaw)
 		if err != nil {
 			connLog.Error("decode error", "error", err)
 			continue
@@ -168,6 +182,28 @@ func handleConnection(ctx context.Context, conn net.Conn, log *slog.Logger, bus 
 			connLog.Error("dispatch error", "error", err)
 		}
 	}
+}
+
+func injectClientID(raw []byte, clientID string) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	payloadRaw, ok := m["payload"]
+	if !ok {
+		return nil, errors.New("no payload")
+	}
+	var p map[string]any
+	if err := json.Unmarshal(payloadRaw, &p); err != nil {
+		return nil, err
+	}
+	p["client_id"] = clientID
+	newPayload, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	m["payload"] = newPayload
+	return json.Marshal(m)
 }
 
 // writeLoop drains the client's outbound channel into the TCP connection.

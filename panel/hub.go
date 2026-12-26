@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/viher3/gorat-server/features/filetransfer"
 	"github.com/viher3/gorat-server/network"
 	clientmodel "github.com/viher3/gorat-server/network/model"
 	"github.com/viher3/gorat-server/storage"
@@ -38,6 +39,8 @@ type Hub struct {
 	rateCount   map[string]int
 	rateResetAt map[string]int64
 	maxCmdRate  int
+
+	transferMgr *filetransfer.Manager
 }
 
 func NewHub(clients *network.Clients, log *slog.Logger, store storage.Store) *Hub {
@@ -50,6 +53,11 @@ func NewHub(clients *network.Clients, log *slog.Logger, store storage.Store) *Hu
 		rateResetAt: make(map[string]int64),
 		maxCmdRate:  30,
 	}
+}
+
+// SetTransferManager connects the file transfer manager for panel actions.
+func (h *Hub) SetTransferManager(mgr *filetransfer.Manager) {
+	h.transferMgr = mgr
 }
 
 // ── Heartbeat ──────────────────────────────────────────────────────────
@@ -79,7 +87,7 @@ func (h *Hub) broadcastClientList() {
 			_ = h.store.UpsertClient(clientToRecord(c))
 		}
 	}
-	h.broadcast(map[string]any{
+	h.Broadcast(map[string]any{
 		"event":   "clients_list",
 		"clients": list,
 	})
@@ -91,7 +99,7 @@ func (h *Hub) ClientConnected(clientID string, client *clientmodel.Client) {
 	if h.store != nil {
 		_ = h.store.UpsertClient(clientToRecord(client))
 	}
-	h.broadcast(map[string]any{
+	h.Broadcast(map[string]any{
 		"event":     "client_connected",
 		"client_id": clientID,
 		"client":    client.Info(),
@@ -99,10 +107,25 @@ func (h *Hub) ClientConnected(clientID string, client *clientmodel.Client) {
 }
 
 func (h *Hub) ClientDisconnected(clientID string) {
-	h.broadcast(map[string]any{
+	h.Broadcast(map[string]any{
 		"event":     "client_disconnected",
 		"client_id": clientID,
 	})
+}
+
+func (h *Hub) ClientReconnected(clientID string, client *clientmodel.Client) {
+	if h.store != nil {
+		_ = h.store.UpsertClient(clientToRecord(client))
+	}
+	h.Broadcast(map[string]any{
+		"event":     "client_reconnected",
+		"client_id": clientID,
+		"client":    client.Info(),
+	})
+
+	if h.transferMgr != nil {
+		go h.transferMgr.ResumeClientTransfers(clientID)
+	}
 }
 
 func (h *Hub) ClientMessage(clientID string, raw []byte) {
@@ -130,7 +153,7 @@ func (h *Hub) ClientMessage(clientID string, raw []byte) {
 	if env.RequestID != "" {
 		event["request_id"] = env.RequestID
 	}
-	h.broadcast(event)
+	h.Broadcast(event)
 }
 
 // ── WebSocket lifecycle ────────────────────────────────────────────────
@@ -150,7 +173,8 @@ func (h *Hub) unregister(ws *wsConn) {
 	h.mu.Unlock()
 }
 
-func (h *Hub) broadcast(v any) {
+// Broadcast sends an event to all connected panel WebSocket clients.
+func (h *Hub) Broadcast(v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		h.log.Error("marshal error", "error", err)
@@ -228,6 +252,14 @@ func (h *Hub) handleBrowserMessage(sender *wsConn, raw []byte) {
 		h.handleRenameClient(sender, msg.ClientID, rename.Name)
 	case "delete_client":
 		h.handleDeleteClient(sender, msg.ClientID)
+	case "clear_history":
+		h.handleClearHistory(sender, msg.ClientID)
+	case "request_file_transfer":
+		h.handleRequestFileTransfer(sender, raw)
+	case "cancel_transfer":
+		h.handleCancelTransfer(sender, raw)
+	case "list_transfers":
+		h.handleListTransfers(sender)
 	default:
 		h.log.Warn("unknown browser action", "action", msg.Action)
 	}
@@ -322,7 +354,7 @@ func (h *Hub) handleRenameClient(sender *wsConn, clientID, newName string) {
 		}
 	}
 
-	h.broadcast(map[string]any{
+	h.Broadcast(map[string]any{
 		"event":     "client_renamed",
 		"client_id": clientID,
 		"name":      newName,
@@ -349,9 +381,129 @@ func (h *Hub) handleDeleteClient(sender *wsConn, clientID string) {
 		}
 	}
 
-	h.broadcast(map[string]any{
+	h.Broadcast(map[string]any{
 		"event":     "client_deleted",
 		"client_id": clientID,
+	})
+}
+
+func (h *Hub) handleClearHistory(sender *wsConn, clientID string) {
+	if clientID == "" {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "client_id is required",
+		})
+		return
+	}
+
+	if h.store != nil {
+		if err := h.store.ClearCommandLog(clientID); err != nil {
+			h.log.Error("clear history failed", "error", err)
+			h.sendToWS(sender, map[string]any{
+				"event":   "error",
+				"message": "clear history failed: " + err.Error(),
+			})
+			return
+		}
+	}
+
+	h.Broadcast(map[string]any{
+		"event":     "history_cleared",
+		"client_id": clientID,
+	})
+}
+
+// ── File transfer actions ─────────────────────────────────────────────
+
+func (h *Hub) handleRequestFileTransfer(sender *wsConn, raw []byte) {
+	if h.transferMgr == nil {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "file transfer not available (no database)",
+		})
+		return
+	}
+
+	var req struct {
+		ClientID   string `json:"client_id"`
+		SourcePath string `json:"source_path"`
+		DestPath   string `json:"dest_path"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		h.sendToWS(sender, map[string]any{"event": "error", "message": "invalid request"})
+		return
+	}
+	if req.ClientID == "" || req.SourcePath == "" || req.DestPath == "" {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "client_id, source_path and dest_path are required",
+		})
+		return
+	}
+
+	transferID, err := h.transferMgr.RequestTransfer(req.ClientID, req.SourcePath, req.DestPath)
+	if err != nil {
+		h.sendToWS(sender, map[string]any{"event": "error", "message": err.Error()})
+		return
+	}
+
+	h.Broadcast(map[string]any{
+		"event":       "transfer_requested",
+		"transfer_id": transferID,
+		"client_id":   req.ClientID,
+		"source_path": req.SourcePath,
+		"dest_path":   req.DestPath,
+	})
+}
+
+func (h *Hub) handleCancelTransfer(sender *wsConn, raw []byte) {
+	if h.transferMgr == nil {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "file transfer not available",
+		})
+		return
+	}
+
+	var req struct {
+		TransferID string `json:"transfer_id"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil || req.TransferID == "" {
+		h.sendToWS(sender, map[string]any{
+			"event":   "error",
+			"message": "transfer_id is required",
+		})
+		return
+	}
+
+	if err := h.transferMgr.CancelTransfer(req.TransferID); err != nil {
+		h.sendToWS(sender, map[string]any{"event": "error", "message": err.Error()})
+		return
+	}
+
+	h.Broadcast(map[string]any{
+		"event":       "transfer_cancelled",
+		"transfer_id": req.TransferID,
+	})
+}
+
+func (h *Hub) handleListTransfers(sender *wsConn) {
+	if h.transferMgr == nil {
+		h.sendToWS(sender, map[string]any{
+			"event":     "transfers_list",
+			"transfers": []any{},
+		})
+		return
+	}
+
+	transfers, err := h.transferMgr.ListTransfers(100, 0)
+	if err != nil {
+		h.sendToWS(sender, map[string]any{"event": "error", "message": err.Error()})
+		return
+	}
+	h.sendToWS(sender, map[string]any{
+		"event":     "transfers_list",
+		"transfers": transfers,
 	})
 }
 
