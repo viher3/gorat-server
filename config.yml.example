@@ -1,0 +1,23 @@
+# gorat-server configuration
+# Copy this file to config.yml to use it.
+# If config.yml exists, CLI flags are ignored.
+
+ip: "0.0.0.0"
+port: "8000"
+mode: "socket"
+panel_port: "8080"
+panel_token: ""
+db: "gorat.db"
+
+# TLS for agent socket (empty = no TLS)
+tls_cert: ""
+tls_key: ""
+
+# TLS for web panel (empty = plain HTTP)
+panel_tls_cert: ""
+panel_tls_key: ""
+
+# File transfers
+transfer_dir: "./transfers"
+max_file_size: 1073741824  # 1 GB
+chunk_size: 65536

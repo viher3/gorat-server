@@ -3,29 +3,65 @@ package config
 import (
 	"flag"
 	"fmt"
+	"os"
+
+	"gopkg.in/yaml.v3"
 )
 
 type Config struct {
-	ServerMode string
-	Hostname   string
-	Port       string
-	PanelPort  string
-	PanelToken string // empty = no auth
-	DBPath     string // empty = no persistence
-	TLSCert      string // empty = plain TCP/HTTP
-	TLSKey       string
-	PanelTLSCert string // empty = plain HTTP for panel
-	PanelTLSKey  string
-	Version    string
-
-	TransferDir string // base directory for received files
-	MaxFileSize int64  // maximum allowed transfer size in bytes
-	ChunkSize   int    // default chunk size in bytes
+	ServerMode   string `yaml:"mode"`
+	Hostname     string `yaml:"ip"`
+	Port         string `yaml:"port"`
+	PanelPort    string `yaml:"panel_port"`
+	PanelToken   string `yaml:"panel_token"`
+	DBPath       string `yaml:"db"`
+	TLSCert      string `yaml:"tls_cert"`
+	TLSKey       string `yaml:"tls_key"`
+	PanelTLSCert string `yaml:"panel_tls_cert"`
+	PanelTLSKey  string `yaml:"panel_tls_key"`
+	Version      string `yaml:"-"`
+	TransferDir  string `yaml:"transfer_dir"`
+	MaxFileSize  int64  `yaml:"max_file_size"`
+	ChunkSize    int    `yaml:"chunk_size"`
 }
 
 const AppVersion = "0.0.3"
+const configFile = "config.yml"
 
 func NewConfig() *Config {
+	if cfg, ok := loadFromYAML(); ok {
+		return cfg
+	}
+	return loadFromFlags()
+}
+
+func loadFromYAML() (*Config, bool) {
+	data, err := os.ReadFile(configFile)
+	if err != nil {
+		return nil, false
+	}
+
+	cfg := &Config{
+		Hostname:    "0.0.0.0",
+		Port:        "8000",
+		ServerMode:  "socket",
+		PanelPort:   "8080",
+		DBPath:      "gorat.db",
+		TransferDir: "./transfers",
+		MaxFileSize: 1 << 30,
+		ChunkSize:   65536,
+		Version:     AppVersion,
+	}
+
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "error parsing %s: %v\n", configFile, err)
+		os.Exit(1)
+	}
+
+	return cfg, true
+}
+
+func loadFromFlags() *Config {
 	hostname := flag.String("ip", "0.0.0.0", "IP address to bind the server")
 	port := flag.String("port", "8000", "Port to bind the server")
 	serverMode := flag.String("mode", "socket", "Server mode (socket)")
@@ -43,13 +79,13 @@ func NewConfig() *Config {
 	flag.Parse()
 
 	return &Config{
-		Hostname:   *hostname,
-		Port:       *port,
-		Version:    AppVersion,
-		ServerMode: *serverMode,
-		PanelPort:  *panelPort,
-		PanelToken: *panelToken,
-		DBPath:     *dbPath,
+		Hostname:     *hostname,
+		Port:         *port,
+		Version:      AppVersion,
+		ServerMode:   *serverMode,
+		PanelPort:    *panelPort,
+		PanelToken:   *panelToken,
+		DBPath:       *dbPath,
 		TLSCert:      *tlsCert,
 		TLSKey:       *tlsKey,
 		PanelTLSCert: *panelTLSCert,

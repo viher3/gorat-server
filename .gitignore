@@ -8,3 +8,4 @@ gorat-server
 *.db-wal
 .openidea
 transfers/
+config.yml

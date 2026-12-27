@@ -441,7 +441,15 @@
   let historyEntries = [];     // loaded from DB for the selected client
   let ws = null;
   let reconnectTimer = null;
-  let authToken = sessionStorage.getItem('panel-token') || '';
+  // Read token from URL ?token= parameter, then fall back to sessionStorage.
+  const urlToken = new URLSearchParams(window.location.search).get('token') || '';
+  let authToken = urlToken || sessionStorage.getItem('panel-token') || '';
+  if (urlToken) {
+    sessionStorage.setItem('panel-token', urlToken);
+    // Clean the token from the URL bar (avoid leaking it in history/bookmarks).
+    const cleanURL = window.location.pathname;
+    window.history.replaceState({}, '', cleanURL);
+  }
 
   const cmdHistory = {};
   const cmdHistoryPos = {};
@@ -521,6 +529,7 @@
         if (selectedClientID && clients[selectedClientID]) renderDetail();
         break;
       case 'client_connected':
+      case 'client_reconnected':
         clients[msg.client_id] = msg.client;
         if(!liveLogs[msg.client_id]) liveLogs[msg.client_id]=[];
         addLive(msg.client_id,'info','● client connected');
@@ -1152,6 +1161,7 @@
   /* ── Boot ───────────────────────────────────────────────── */
   (async()=>{
     if(await checkAuth()){ hideLogin(); connectWS(); }
+    else { showLogin(); }
   })();
 })();
 </script>
